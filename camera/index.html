@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#006039">
+<title>Golfora</title>
+<style>
+  html, body { margin: 0; min-height: 100%; background: #006039; color: #F5F6F0; font: 16px/1.5 -apple-system, system-ui, sans-serif; }
+  main { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; padding: 32px 24px; box-sizing: border-box; max-width: 420px; margin: 0 auto; }
+  .kicker { color: #C8E36A; font-weight: 600; font-size: 14px; }
+  h1 { font: 700 34px/1.15 Georgia, 'Times New Roman', serif; margin: 6px 0 6px; }
+  p { color: #C9D6CF; margin: 0 0 24px; }
+  input[type=password] { width: 100%; box-sizing: border-box; font-size: 18px; padding: 14px 16px; border-radius: 14px; border: 1px solid #3C6E5B; background: #1A5640; color: #fff; outline: none; }
+  input[type=password]:focus { border-color: #C8E36A; }
+  label { display: flex; gap: 10px; align-items: center; margin-top: 14px; color: #C9D6CF; font-size: 15px; }
+  label input { width: 20px; height: 20px; accent-color: #C8E36A; }
+  button { margin-top: 18px; width: 100%; font-size: 17px; font-weight: 700; padding: 15px; border: 0; border-radius: 14px; background: #C8E36A; color: #006039; }
+  button:disabled { opacity: .6; }
+  .err { color: #F2C99B; min-height: 22px; margin-top: 12px; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="kicker">Version de test privée</div>
+  <h1>Golfora</h1>
+  <p>Entrez le mot de passe pour ouvrir le test de la caméra.</p>
+  <form id="f">
+    <input id="pw" type="password" autocomplete="current-password" placeholder="Mot de passe" required>
+    <label><input id="rem" type="checkbox" checked> Se souvenir sur ce téléphone</label>
+    <button id="go" type="submit">Ouvrir</button>
+    <div class="err" id="err" role="alert"></div>
+  </form>
+</main>
+<script>
+(function () {
+  // Le contenu chiffré est chargé à part, sans cache : une mise à jour s'affiche tout de suite.
+  // La dernière copie est gardée sur le téléphone pour ouvrir l'appli même sans réseau.
+  var D = null;
+  var STORE = 'gca-test-key', COPY = 'gca-test-sealed-camera';
+  var main = document.querySelector('main'), err = document.getElementById('err'), go = document.getElementById('go');
+  function bytes(s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+  function text(u) { var s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
+  if (!window.crypto || !crypto.subtle || !window.DecompressionStream || !window.fetch) {
+    err.textContent = 'Navigateur trop ancien : mettez à jour votre téléphone.';
+    go.disabled = true;
+    return;
+  }
+  async function derive(pw) {
+    var base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: bytes(D.salt), iterations: D.it, hash: 'SHA-256' }, base, 256));
+  }
+  async function unseal(raw) {
+    var key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+    var gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(D.iv) }, key, bytes(D.data));
+    return new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }
+  function show(html) { document.open(); document.write(html); document.close(); }
+  function ready() {
+    go.disabled = false; go.textContent = 'Ouvrir';
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem(STORE) || 'null'); } catch (e) {}
+    if (saved && saved.salt === D.salt) {
+      unseal(bytes(saved.key)).then(show, function () { localStorage.removeItem(STORE); main.style.visibility = 'visible'; });
+    } else {
+      main.style.visibility = 'visible';
+    }
+  }
+  try { if (localStorage.getItem(STORE)) main.style.visibility = 'hidden'; } catch (e) {}
+  go.disabled = true; go.textContent = 'Chargement…';
+  fetch('sealed.json', { cache: 'no-store' })
+    .then(function (r) { if (!r.ok) throw new Error('http'); return r.text(); })
+    .then(function (t) { D = JSON.parse(t); try { localStorage.setItem(COPY, t); } catch (e) {} ready(); })
+    .catch(function () {
+      var copy = null;
+      try { copy = localStorage.getItem(COPY); } catch (e) {}
+      if (copy) { D = JSON.parse(copy); ready(); return; }
+      main.style.visibility = 'visible';
+      go.textContent = 'Ouvrir';
+      err.textContent = 'Pas de connexion. Réessayez dans un instant.';
+    });
+  document.getElementById('f').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    if (!D) return;
+    err.textContent = ''; go.disabled = true; go.textContent = 'Ouverture…';
+    try {
+      var raw = await derive(document.getElementById('pw').value);
+      var html = await unseal(raw);
+      if (document.getElementById('rem').checked) {
+        try { localStorage.setItem(STORE, JSON.stringify({ salt: D.salt, key: text(raw) })); } catch (e2) {}
+      }
+      show(html);
+    } catch (x) {
+      err.textContent = 'Mot de passe incorrect.';
+      go.disabled = false; go.textContent = 'Ouvrir';
+    }
+  });
+})();
+</script>
+</body>
+</html>
